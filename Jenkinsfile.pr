@@ -1,0 +1,53 @@
+pipeline {
+    agent any
+    options { timestamps(); timeout(time: 15, unit: 'MINUTES') }
+
+    stages {
+        stage('Checkout') {
+            steps { checkout scm; sh 'git log -1 --oneline' }
+        }
+        stage('Setup') {
+            steps {
+                sh 'docker --version; mkdir -p reports'
+                echo "PIPELINE 1 - Build & Smoke sur PR | ${env.BRANCH_NAME}"
+            }
+        }
+        stage('Build') {
+            steps {
+                sh '''
+                    docker build --build-arg NODE_VERSION=20 -t monapp:pr-${BUILD_NUMBER} . > reports/build.log 2>&1
+                    rc=$?; cat reports/build.log; exit $rc
+                '''
+            }
+        }
+        stage('Run (Docker)') {
+            steps {
+                sh '''
+                    docker rm -f monapp-pr || true
+                    docker run -d -p 3600:3500 --name monapp-pr monapp:pr-${BUILD_NUMBER}
+                '''
+            }
+        }
+        stage('Smoke Test') {
+            steps {
+                sh '''
+                    bash scripts/smoke.sh http://host.docker.internal:3600/health > reports/smoke.txt 2>&1
+                    rc=$?; cat reports/smoke.txt; exit $rc
+                '''
+            }
+        }
+        stage('Archive Artifacts') {
+            steps { sh 'docker logs monapp-pr > reports/run.log 2>&1 || true' }
+        }
+    }
+
+    post {
+        always {
+            sh """
+                { echo "Pipeline : 1 - PR"; echo "Build : #${env.BUILD_NUMBER}"; echo "Branche : ${env.BRANCH_NAME}"; echo "Statut : ${currentBuild.currentResult}"; } > reports/pipeline-report.txt || true
+            """
+            archiveArtifacts artifacts: 'reports/**', allowEmptyArchive: true
+            sh 'docker rm -f monapp-pr || true'
+        }
+    }
+}
