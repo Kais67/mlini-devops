@@ -1,7 +1,7 @@
 const http = require('http');
 
 const server = http.createServer((req, res) => {
-  if (req.url === '/health') {
+  if (req.url === '/sante') {
     res.writeHead(200);
     res.end('OK');
   } else {
