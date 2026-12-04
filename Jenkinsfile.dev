@@ -1,0 +1,69 @@
+def versions = ['18', '20', '22']
+
+pipeline {
+    agent any
+    options { timestamps(); timeout(time: 20, unit: 'MINUTES') }
+
+    stages {
+        stage('Checkout') {
+            steps { checkout scm; sh 'git log -1 --oneline' }
+        }
+        stage('Setup') {
+            steps {
+                sh 'docker --version; mkdir -p reports'
+                echo "PIPELINE 2 - Build complet sur push | ${env.BRANCH_NAME}"
+            }
+        }
+        stage('Build') {
+            steps { script {
+                def b = [:]
+                versions.each { v -> b["Node ${v}"] = {
+                    sh """
+                        docker build --build-arg NODE_VERSION=${v} -t monapp:dev-${env.BUILD_NUMBER}-node${v} . > reports/build-node${v}.log 2>&1
+                        rc=\$?; cat reports/build-node${v}.log; exit \$rc
+                    """
+                } }
+                parallel b
+            } }
+        }
+        stage('Run (Docker)') {
+            steps { script {
+                def b = [:]
+                versions.each { v -> b["Node ${v}"] = {
+                    sh """
+                        docker rm -f monapp-dev-node${v} || true
+                        docker run -d -p 36${v}:3500 --name monapp-dev-node${v} monapp:dev-${env.BUILD_NUMBER}-node${v}
+                    """
+                } }
+                parallel b
+            } }
+        }
+        stage('Smoke Test') {
+            steps { script {
+                def b = [:]
+                versions.each { v -> b["Node ${v}"] = {
+                    sh """
+                        bash scripts/smoke.sh http://host.docker.internal:36${v}/health > reports/smoke-node${v}.txt 2>&1
+                        rc=\$?; cat reports/smoke-node${v}.txt; exit \$rc
+                    """
+                } }
+                parallel b
+            } }
+        }
+        stage('Archive Artifacts') {
+            steps { script {
+                versions.each { v -> sh "docker logs monapp-dev-node${v} > reports/run-node${v}.log 2>&1 || true" }
+            } }
+        }
+    }
+
+    post {
+        always {
+            sh """
+                { echo "Pipeline : 2 - DEV"; echo "Build : #${env.BUILD_NUMBER}"; echo "Branche : ${env.BRANCH_NAME}"; echo "Statut : ${currentBuild.currentResult}"; } > reports/pipeline-report.txt || true
+            """
+            archiveArtifacts artifacts: 'reports/**', allowEmptyArchive: true
+            script { versions.each { v -> sh "docker rm -f monapp-dev-node${v} || true" } }
+        }
+    }
+}
